@@ -9,7 +9,7 @@ import (
 
 type bucketKey[K comparable] struct {
 	key    K
-	start  int64
+	start  Unix
 	source uint64
 	grain  Grain
 }
@@ -17,7 +17,7 @@ type bucketKey[K comparable] struct {
 type state[K comparable] struct {
 	marks   map[ID[K]]Record[K]
 	buckets map[bucketKey[K]]Bucket[K]
-	seal    int64
+	seal    Unix
 }
 
 // Memory is an in-process transactional store suitable for small ledgers.
@@ -54,7 +54,7 @@ func (m *Memory[K]) View(fn func(Reader[K]) error) error {
 
 type memoryReader[K comparable] struct{ s *state[K] }
 
-func (r memoryReader[K]) Visit(key K, grain Grain, from, to int64, yield func(Bucket[K])) error {
+func (r memoryReader[K]) Visit(key K, grain Grain, from, to Unix, yield func(Bucket[K])) error {
 	var rows []Bucket[K]
 	for _, b := range r.s.buckets {
 		if b.Key == key && b.Grain == grain && b.Start >= from && b.Start < to {
@@ -68,8 +68,8 @@ func (r memoryReader[K]) Visit(key K, grain Grain, from, to int64, yield func(Bu
 	return nil
 }
 
-func (s *state[K]) SealedThrough() (int64, error)  { return s.seal, nil }
-func (s *state[K]) SetSealedThrough(c int64) error { s.seal = c; return nil }
+func (s *state[K]) SealedThrough() (Unix, error)  { return s.seal, nil }
+func (s *state[K]) SetSealedThrough(c Unix) error { s.seal = c; return nil }
 func (s *state[K]) Mark(id ID[K]) (Window, Counts, bool, error) {
 	r, ok := s.marks[id]
 	return r.Window, r.Counts, ok, nil
@@ -84,14 +84,14 @@ func (s *state[K]) AddBucket(b Bucket[K]) error {
 	s.buckets[k] = b
 	return nil
 }
-func (s *state[K]) TakeDay(key K, source uint64, start int64) (Bucket[K], bool, error) {
+func (s *state[K]) TakeDay(key K, source uint64, start Unix) (Bucket[K], bool, error) {
 	k := bucketKey[K]{key, start, source, Day}
 	b, ok := s.buckets[k]
 	delete(s.buckets, k)
 	return b, ok, nil
 }
 
-func (s *state[K]) DeleteMarks(end int64, limit int) (int, error) {
+func (s *state[K]) DeleteMarks(end Unix, limit int) (int, error) {
 	n := 0
 	for k, r := range s.marks {
 		if n == limit {
@@ -104,7 +104,7 @@ func (s *state[K]) DeleteMarks(end int64, limit int) (int, error) {
 	}
 	return n, nil
 }
-func (s *state[K]) DeleteBuckets(g Grain, end int64, limit int) (int, error) {
+func (s *state[K]) DeleteBuckets(g Grain, end Unix, limit int) (int, error) {
 	n := 0
 	for k, b := range s.buckets {
 		if n == limit {

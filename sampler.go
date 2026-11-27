@@ -22,21 +22,30 @@ type sample[K comparable] struct {
 type Sampler[K comparable] struct {
 	mu                                 sync.Mutex
 	source, generation, next, sequence uint64
-	sealed                             int64
+	sealed                             Unix
 	rows                               map[slot[K]]*sample[K]
-	expiry                             map[int64][]slot[K]
+	expiry                             map[Unix][]slot[K]
 	dirty                              []*sample[K]
 }
 
+// SamplerConfig identifies the producer whose records a Sampler emits.
+type SamplerConfig struct {
+	// Source is an opaque producer number.
+	Source uint64
+	// Generation is an opaque number that must change whenever the producer
+	// restarts its segment numbering.
+	Generation uint64
+}
+
 // NewSampler binds a sampler to a producer and generation.
-func NewSampler[K comparable](source, generation uint64) *Sampler[K] {
-	return &Sampler[K]{source: source, generation: generation}
+func NewSampler[K comparable](c SamplerConfig) *Sampler[K] {
+	return &Sampler[K]{source: c.Source, generation: c.Generation}
 }
 
 // Add samples the UTC day containing at. A zero delta records an observation.
 func (s *Sampler[K]) Add(key K, delta Counts, at time.Time) error {
-	const day = int64(24 * time.Hour / time.Second)
-	start := at.Unix() / day * day
+	const day = Unix(24 * time.Hour / time.Second)
+	start := UnixOf(at) / day * day
 	if start > math.MaxInt64-day {
 		return ErrWindow
 	}
@@ -63,7 +72,7 @@ func (s *Sampler[K]) AddWithin(key K, delta Counts, at time.Time, policy Window)
 		}
 		if s.rows == nil {
 			s.rows = make(map[slot[K]]*sample[K])
-			s.expiry = make(map[int64][]slot[K])
+			s.expiry = make(map[Unix][]slot[K])
 		}
 		s.next++
 		row = &sample[K]{record: Record[K]{ID: ID[K]{key, s.source, s.generation, s.next}, Window: w}}
@@ -80,7 +89,7 @@ func (s *Sampler[K]) AddWithin(key K, delta Counts, at time.Time, policy Window)
 
 // expire advances a monotone fence. Snapshots also release expired dirty
 // entries even if the caller never drains them with Flush.
-func (s *Sampler[K]) expire(cutoff int64) {
+func (s *Sampler[K]) expire(cutoff Unix) {
 	if cutoff <= s.sealed {
 		return
 	}
@@ -117,14 +126,14 @@ func (s *Sampler[K]) expire(cutoff int64) {
 
 // Flush returns changed cumulative records in first-dirty order. Intervals
 // ending at or before cutoff are permanently discarded. Pass zero to retain all.
-func (s *Sampler[K]) Flush(cutoff int64) []Record[K] {
+func (s *Sampler[K]) Flush(cutoff Unix) []Record[K] {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.expire(cutoff)
 	if len(s.dirty) == 0 {
 		return nil
 	}
-	s.sequence = Sum(s.sequence, 1)
+	s.sequence = SaturatingAdd(s.sequence, 1)
 	out := make([]Record[K], 0, len(s.dirty))
 	for _, r := range s.dirty {
 		r.record.Sequence = s.sequence
@@ -138,7 +147,7 @@ func (s *Sampler[K]) Flush(cutoff int64) []Record[K] {
 
 // Snapshot returns all retained cumulative records in unspecified order,
 // including unflushed samples. It advances the same cutoff as Flush.
-func (s *Sampler[K]) Snapshot(cutoff int64) []Record[K] {
+func (s *Sampler[K]) Snapshot(cutoff Unix) []Record[K] {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.expire(cutoff)

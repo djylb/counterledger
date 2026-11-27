@@ -8,7 +8,7 @@ import (
 )
 
 func Example() {
-	producer := counterledger.NewSampler[string](3, 1)
+	producer := counterledger.NewSampler[string](counterledger.SamplerConfig{Source: 3, Generation: 1})
 	at := time.Unix(125, 0)
 	if err := producer.Add("line A", counterledger.Counts{In: 12}, at); err != nil {
 		panic(err)
@@ -39,7 +39,9 @@ func Example() {
 		if sealErr != nil {
 			return sealErr
 		}
-		moved, archiveErr := ledger.ArchiveDay(tx, "line A", 3, 0, 0, 31*86400)
+		moved, archiveErr := ledger.ArchiveDay(tx, counterledger.ArchiveRequest[string]{
+			Key: "line A", Source: 3, DayStart: 0, MonthStart: 0, MonthEnd: 31 * 86400,
+		})
 		fmt.Println(n, moved)
 		return archiveErr
 	})

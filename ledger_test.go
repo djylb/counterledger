@@ -29,7 +29,7 @@ func commit(t *testing.T, m *Memory[string], l Ledger[string], rs ...Record[stri
 	return result
 }
 
-func buckets(t *testing.T, m *Memory[string], grain Grain, from, to int64) []Bucket[string] {
+func buckets(t *testing.T, m *Memory[string], grain Grain, from, to Unix) []Bucket[string] {
 	t.Helper()
 	var got []Bucket[string]
 	err := m.View(func(r Reader[string]) error {
@@ -99,7 +99,7 @@ func TestWindowBindingAndZero(t *testing.T) {
 func TestSealAndRetention(t *testing.T) {
 	r := observation()
 	var m Memory[string]
-	l := Ledger[string]{Chunk: 1, Expire: func(g Grain, seal int64) int64 {
+	l := Ledger[string]{Chunk: 1, Expire: func(g Grain, seal Unix) Unix {
 		if g == Minute {
 			return seal
 		}
@@ -109,7 +109,7 @@ func TestSealAndRetention(t *testing.T) {
 	newer.Segment++
 	newer.Start, newer.End = 180, 240
 	commit(t, &m, l, r, newer)
-	seal := func(c int64, want int) {
+	seal := func(c Unix, want int) {
 		t.Helper()
 		err := m.Update(func(tx Tx[string]) error {
 			n, err := l.Seal(tx, c)
@@ -123,7 +123,7 @@ func TestSealAndRetention(t *testing.T) {
 		}
 	}
 	seal(180, 1)
-	if got := commit(t, &m, Ledger[string]{}, r, newer); got != (Result{Sealed: 1, Replayed: 1}) {
+	if got := commit(t, &m, Ledger[string]{}, r, newer); got != (Result{Late: 1, Replayed: 1}) {
 		t.Fatal(got)
 	}
 	seal(100, 1)
@@ -134,7 +134,7 @@ func TestSealAndRetention(t *testing.T) {
 	if b := buckets(t, &m, Day, 0, 300); len(b) != 1 || b[0].In != 20 {
 		t.Fatal(b)
 	}
-	if got := commit(t, &m, Ledger[string]{AcceptAfter: 240}, newer); got.Sealed != 1 {
+	if got := commit(t, &m, Ledger[string]{AcceptAfter: 240}, newer); got.Late != 1 {
 		t.Fatal(got)
 	}
 }
@@ -200,7 +200,7 @@ func TestConcurrentSamplingAndCommits(t *testing.T) {
 }
 
 func TestSamplerPolicyAndRetention(t *testing.T) {
-	s := NewSampler[string](8, 2)
+	s := NewSampler[string](SamplerConfig{Source: 8, Generation: 2})
 	at := time.Unix(130, 0)
 	w := Window{Calendar: "offset A", DayStart: 12, DayEnd: 90012, Start: 123, End: 250, Grain: Minute}
 	add := func(w Window) {
@@ -253,8 +253,8 @@ func TestWindowEdges(t *testing.T) {
 		}
 	}
 	var s Sampler[string]
-	for _, at := range []int64{r.Start - 1, r.End} {
-		if err := s.AddWithin("", Counts{}, time.Unix(at, 0), r.Window); !errors.Is(err, ErrWindow) {
+	for _, at := range []Unix{r.Start - 1, r.End} {
+		if err := s.AddWithin("", Counts{}, at.Time(), r.Window); !errors.Is(err, ErrWindow) {
 			t.Fatal(err)
 		}
 	}
@@ -293,7 +293,7 @@ type failingTx struct {
 	fail string
 }
 
-func (f failingTx) SealedThrough() (int64, error) {
+func (f failingTx) SealedThrough() (Unix, error) {
 	if f.fail == readSeal {
 		return 0, errInjected
 	}
@@ -317,19 +317,19 @@ func (f failingTx) AddBucket(b Bucket[string]) error {
 	}
 	return f.Tx.AddBucket(b)
 }
-func (f failingTx) SetSealedThrough(c int64) error {
+func (f failingTx) SetSealedThrough(c Unix) error {
 	if f.fail == "write seal" {
 		return errInjected
 	}
 	return f.Tx.SetSealedThrough(c)
 }
-func (f failingTx) DeleteMarks(c int64, n int) (int, error) {
+func (f failingTx) DeleteMarks(c Unix, n int) (int, error) {
 	if f.fail == "prune marks" {
 		return 0, errInjected
 	}
 	return f.Tx.DeleteMarks(c, n)
 }
-func (f failingTx) DeleteBuckets(g Grain, c int64, n int) (int, error) {
+func (f failingTx) DeleteBuckets(g Grain, c Unix, n int) (int, error) {
 	if f.fail == "prune buckets" {
 		return 0, errInjected
 	}
@@ -338,7 +338,7 @@ func (f failingTx) DeleteBuckets(g Grain, c int64, n int) (int, error) {
 
 func TestRollbackAndRetry(t *testing.T) {
 	r := observation()
-	l := Ledger[string]{Expire: func(Grain, int64) int64 { return r.End }}
+	l := Ledger[string]{Expire: func(Grain, Unix) Unix { return r.End }}
 	for _, op := range []string{readSeal, "read mark", "write mark", "day", "hour", "minute"} {
 		t.Run(op, func(t *testing.T) {
 			var m Memory[string]
@@ -370,7 +370,7 @@ func TestRollbackAndRetry(t *testing.T) {
 
 type failedRead struct{}
 
-func (failedRead) Visit(_ string, _ Grain, _, _ int64, yield func(Bucket[string])) error {
+func (failedRead) Visit(_ string, _ Grain, _, _ Unix, yield func(Bucket[string])) error {
 	yield(Bucket[string]{})
 	return errInjected
 }
@@ -405,16 +405,16 @@ func TestArchiveDay(t *testing.T) {
 	l := Ledger[string]{}
 	r := observation()
 	commit(t, &m, l, r)
-	archive := func(hi int64) (bool, error) {
+	archive := func(hi Unix) (bool, error) {
 		var moved bool
 		err := m.Update(func(tx Tx[string]) error {
 			var err error
-			moved, err = l.ArchiveDay(tx, r.Key, r.Source, r.DayStart, 0, hi)
+			moved, err = l.ArchiveDay(tx, ArchiveRequest[string]{Key: r.Key, Source: r.Source, DayStart: r.DayStart, MonthEnd: hi})
 			return err
 		})
 		return moved, err
 	}
-	if _, err := archive(r.DayEnd); !errors.Is(err, ErrOpen) {
+	if _, err := archive(r.DayEnd); !errors.Is(err, ErrUnsealed) {
 		t.Fatal(err)
 	}
 	if _, err := archive(r.DayEnd - 1); !errors.Is(err, ErrWindow) {
@@ -435,7 +435,7 @@ func TestArchiveDay(t *testing.T) {
 	if b := buckets(t, &m, Day, 0, 1); len(b) != 0 {
 		t.Fatal(b)
 	}
-	if got := commit(t, &m, l, r); got.Sealed != 1 {
+	if got := commit(t, &m, l, r); got.Late != 1 {
 		t.Fatal(got)
 	}
 }
@@ -459,7 +459,7 @@ func TestFailedArchivePreservesDay(t *testing.T) {
 		t.Fatal(err)
 	}
 	err = m.Update(func(tx Tx[string]) error {
-		_, moveErr := l.ArchiveDay(archiveFailure{tx}, r.Key, r.Source, r.DayStart, 0, r.DayEnd)
+		_, moveErr := l.ArchiveDay(archiveFailure{tx}, ArchiveRequest[string]{Key: r.Key, Source: r.Source, DayStart: r.DayStart, MonthEnd: r.DayEnd})
 		return moveErr
 	})
 	if !errors.Is(err, errInjected) {
@@ -478,7 +478,7 @@ func TestRepeatedLocalHour(t *testing.T) {
 	// of the fall transition. Both fall inside one 25-hour reporting day.
 	first := time.Date(2025, 11, 2, 1, 30, 0, 0, time.FixedZone("daylight", -4*3600))
 	second := time.Date(2025, 11, 2, 1, 30, 0, 0, time.FixedZone("standard", -5*3600))
-	start := first.Add(-90 * time.Minute).Unix()
+	start := UnixOf(first.Add(-90 * time.Minute))
 	end := start + 25*3600
 	w := Window{DayStart: start, Start: start, DayEnd: end, End: end, Calendar: "fall", Grain: Hour}
 	var s Sampler[string]
@@ -507,8 +507,8 @@ func TestRepeatedLocalHour(t *testing.T) {
 func TestFlushKeepsDirtySurvivors(t *testing.T) {
 	var s Sampler[string]
 	w := Window{DayEnd: 86400, End: 86400, Grain: Minute}
-	for _, ts := range []int64{65, 125, 185} {
-		if err := s.AddWithin("one", Counts{In: 1}, time.Unix(ts, 0), w); err != nil {
+	for _, ts := range []Unix{65, 125, 185} {
+		if err := s.AddWithin("one", Counts{In: 1}, ts.Time(), w); err != nil {
 			t.Fatal(err)
 		}
 	}

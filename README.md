@@ -15,7 +15,7 @@ import (
 )
 
 func main() {
-	s := counterledger.NewSampler[string](4, 19) // source, generation
+	s := counterledger.NewSampler[string](counterledger.SamplerConfig{Source: 4, Generation: 19})
 	if err := s.Add("press A", counterledger.Counts{In: 12}, time.Unix(125, 0)); err != nil {
 		panic(err)
 	}
@@ -44,10 +44,10 @@ func main() {
 ## Sampling and replay
 
 - Use any comparable series key with stable equality. Assign each producer a distinct source and each restart a fresh generation. Both are opaque numbers. Segment numbering belongs to the sampler. Keep the same generation when resending saved records.
-- `Sampler.Add` books a delta into a UTC day. `AddWithin` accepts explicit civil day boundaries, a calendar identifier, policy bounds and a grain. Times use nonnegative Unix seconds. Windows are half-open. The sampler clips fine intervals to UTC minutes or hours. Supply the actual civil boundaries for short or long local days and freeze calendar rules when constructing reports.
+- `Sampler.Add` books a delta into a UTC day. `AddWithin` accepts explicit civil day boundaries, a calendar identifier, policy bounds and a grain. Observation instants are `time.Time`; stored boundaries, fences and cutoffs use `counterledger.Unix`, a nonnegative count of seconds since the Unix epoch (`UnixOf` and `Unix.Time` convert). Windows are half-open. The sampler clips fine intervals to UTC minutes or hours. Supply the actual civil boundaries for short or long local days and freeze calendar rules when constructing reports.
 - `Flush(cutoff)` emits changed cumulative values. `Snapshot(cutoff)` includes all retained values, including unflushed changes. Both return owned slices. Keep a batch until acknowledged or resend a snapshot. Both methods permanently drop intervals ending at or before the supplied cutoff. A decreasing cutoff cannot reopen them. The sampler has no timer, goroutine or close operation.
 - `Record.Coalesce` combines pending reports of one identity with identical bounds. For streams with a single daily row shared across restarts, `Generations.Advance` maintains an immutable set of generation watermarks and returns the increment.
-- `Ledger.Apply` takes the independent maxima of the two directional counts and the event count. It adds increments with saturation. Sequence numbers are informational. The result distinguishes applied records, replays, expired reports, invalid intervals and attempts to redefine an identity. The first report freezes the window, including a report with all counts zero.
+- `Ledger.Apply` takes the independent maxima of the two directional counts and the event count. It adds increments with saturation. Sequence numbers are informational. The `Result` distinguishes applied records, replays, late reports behind the fence (`Late`), invalid intervals and attempts to redefine an identity. The first report freezes the window, including a report with all counts zero.
 
 ## Projections and retention
 
@@ -55,10 +55,10 @@ A nonzero increment updates the daily bucket for its series and source. Hour sam
 
 `Ledger.Seal(tx, cutoff)` stores a monotone fence, then deletes expired watermarks. `Ledger.Chunk` bounds deletions per transaction (default 512). Repeat while a full chunk is removed. `Ledger.Expire` optionally supplies per-grain end cutoffs, clamped to the fence. The default retains projections. `AcceptAfter` may narrow the acceptance window between maintenance runs. Applying with an earlier temporary cutoff never overrides a durable seal.
 
-`Ledger.ArchiveDay` moves one sealed daily bucket into the specified civil month. Supply its original month boundaries, including when the calendar has since changed. The debit and credit share a transaction, so retrying after commit finds the day absent. Archive days before enabling their deletion policy.
+`Ledger.ArchiveDay(tx, ArchiveRequest{...})` moves one sealed daily bucket, named by key, source and `DayStart`, into the civil month `[MonthStart, MonthEnd)`. A day still open to late reports returns `ErrUnsealed`. Supply its original month boundaries, including when the calendar has since changed. The debit and credit share a transaction, so retrying after commit finds the day absent. Archive days before enabling their deletion policy.
 
 ## Storage and concurrency
 
 `Memory[K]` provides a zero-value, concurrent reference store for small datasets. Updates clone its maps for rollback. Persistent or large stores implement `ApplyTx[K]`, `SealTx`, `ArchiveTx[K]` and `Reader[K]` over their own transactional backend. A writer must see its earlier writes, serialize against competing writers, and roll back **all** writes when the callback returns an error. Persist and restore the fence, marks and buckets together. Only use transaction handles inside their callbacks.
 
-Index marks by `(key, source, generation, segment)` and by interval end. Index buckets by `(key, grain, start, source)` and by `(grain, end)`. The first insertion fixes the bucket bounds. Atomic increments can use `Counts.Add`. Read range results from one consistent snapshot. Commit before acknowledging or publishing the result of any mutation. The package uses the standard library and takes all times from the caller.
+Index marks by `(key, source, generation, segment)` and by interval end. Index buckets by `(key, grain, start, source)` and by `(grain, end)`. The first insertion fixes the bucket bounds. Atomic increments can use `Counts.Add` or `SaturatingAdd`. Read range results from one consistent snapshot. Commit before acknowledging or publishing the result of any mutation. The package uses the standard library and takes all times from the caller.

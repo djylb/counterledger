@@ -6,7 +6,7 @@ type Bucket[K comparable] struct {
 	Key        K
 	Calendar   string
 	Source     uint64
-	Start, End int64
+	Start, End Unix
 	Counts
 	Grain Grain
 }
@@ -16,7 +16,7 @@ type Bucket[K comparable] struct {
 // keyed by (Key, Grain, Start, Source), preserving the first bounds and
 // calendar. All calls must see earlier writes. Roll back on any error.
 type ApplyTx[K comparable] interface {
-	SealedThrough() (int64, error)
+	SealedThrough() (Unix, error)
 	Mark(id ID[K]) (Window, Counts, bool, error)
 	PutMark(r Record[K]) error
 	AddBucket(b Bucket[K]) error
@@ -26,16 +26,16 @@ type ApplyTx[K comparable] interface {
 // write transaction. Delete methods remove at most limit rows with End <=
 // cutoff, and return the number removed. An absent fence reads as zero.
 type SealTx interface {
-	SealedThrough() (int64, error)
-	SetSealedThrough(cutoff int64) error
-	DeleteMarks(cutoff int64, limit int) (int, error)
-	DeleteBuckets(grain Grain, cutoff int64, limit int) (int, error)
+	SealedThrough() (Unix, error)
+	SetSealedThrough(cutoff Unix) error
+	DeleteMarks(cutoff Unix, limit int) (int, error)
+	DeleteBuckets(grain Grain, cutoff Unix, limit int) (int, error)
 }
 
 // Reader visits matching bucket starts in [from,to), in ascending order,
 // from one consistent snapshot. Equal starts may have per-source detail.
 type Reader[K comparable] interface {
-	Visit(key K, grain Grain, from, to int64, yield func(Bucket[K])) error
+	Visit(key K, grain Grain, from, to Unix, yield func(Bucket[K])) error
 }
 
 // Tx is the write surface of a complete storage backend.
@@ -45,9 +45,10 @@ type Tx[K comparable] interface {
 	SealTx
 }
 
-// Result classifies every processed record. Counts are meaningful after commit.
+// Result classifies every processed record. Counts are meaningful after
+// commit. Late counts records whose interval ended at or before the fence.
 type Result struct {
-	Applied, Replayed, Sealed, Conflict, Invalid int
+	Applied, Replayed, Late, Conflict, Invalid int
 }
 
 // Ledger merges cumulative reports. Its zero value accepts every unsealed
@@ -55,12 +56,12 @@ type Result struct {
 type Ledger[K comparable] struct {
 	// AcceptAfter is an additional exclusive lower bound on segment ends.
 	// Seal persists a fence when replay metadata is to be forgotten.
-	AcceptAfter int64
+	AcceptAfter Unix
 	// Chunk limits rows removed per Seal call. Zero selects 512.
 	Chunk int
 	// Expire returns an inclusive bucket end cutoff for each grain, or
 	// zero to retain that grain. It receives the effective durable seal.
-	Expire func(grain Grain, sealed int64) int64
+	Expire func(grain Grain, sealed Unix) Unix
 }
 
 // Apply projects new component-wise increments into daily and sampled
@@ -81,7 +82,7 @@ func (l Ledger[K]) Apply(tx ApplyTx[K], records []Record[K]) (Result, error) {
 		case r.Segment == 0 || !r.Valid():
 			result.Invalid++
 		case r.End <= seal:
-			result.Sealed++
+			result.Late++
 		default:
 			if err := apply(tx, r, &result); err != nil {
 				return Result{}, err
@@ -115,7 +116,7 @@ func apply[K comparable](tx ApplyTx[K], r Record[K], result *Result) error {
 		}
 	}
 	for g := Hour; g <= r.Grain; g++ {
-		width := g.Width()
+		width := g.seconds()
 		start := r.Start / width * width
 		if err := tx.AddBucket(Bucket[K]{Key: r.Key, Grain: g, Start: start, End: start + width, Counts: delta}); err != nil {
 			return err
@@ -127,7 +128,7 @@ func apply[K comparable](tx ApplyTx[K], r Record[K], result *Result) error {
 
 // Seal advances the replay fence even if pruning takes several transactions.
 // Repeat in fresh transactions until removed is less than the chunk size.
-func (l Ledger[K]) Seal(tx SealTx, cutoff int64) (int, error) {
+func (l Ledger[K]) Seal(tx SealTx, cutoff Unix) (int, error) {
 	prev, err := tx.SealedThrough()
 	if err != nil {
 		return 0, err
@@ -168,7 +169,7 @@ func (l Ledger[K]) Seal(tx SealTx, cutoff int64) (int, error) {
 // Range returns observed totals ordered by start, folding per-source daily
 // detail with saturation. Missing buckets are omitted. A measured fine zero
 // is returned even when both adjacent bins are missing.
-func (Ledger[K]) Range(r Reader[K], key K, grain Grain, from, to int64) ([]Bucket[K], error) {
+func (Ledger[K]) Range(r Reader[K], key K, grain Grain, from, to Unix) ([]Bucket[K], error) {
 	if to <= from {
 		return nil, nil
 	}

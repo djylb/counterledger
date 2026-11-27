@@ -1,17 +1,31 @@
 // Package counterledger samples cumulative counters and merges replayable
 // reports into an atomic, time-bucketed ledger.
+//
+// Observation instants are time.Time values supplied by the caller. Stored
+// boundaries, fences and cutoffs use Unix, a count of seconds since the Unix
+// epoch, so that windows compare exactly and map directly onto storage rows.
 package counterledger
 
 import (
 	"math"
 	"slices"
+	"time"
 )
+
+// Unix is a count of seconds since January 1, 1970 UTC.
+type Unix int64
+
+// UnixOf truncates t to whole seconds.
+func UnixOf(t time.Time) Unix { return Unix(t.Unix()) }
+
+// Time returns u as a UTC time.
+func (u Unix) Time() time.Time { return time.Unix(int64(u), 0).UTC() }
 
 // Counts are two directional quantities and an event count.
 type Counts struct{ In, Out, Events uint64 }
 
-// Sum adds unsigned quantities, saturating at MaxUint64.
-func Sum(a, b uint64) uint64 {
+// SaturatingAdd adds unsigned quantities, saturating at MaxUint64.
+func SaturatingAdd(a, b uint64) uint64 {
 	if math.MaxUint64-a < b {
 		return math.MaxUint64
 	}
@@ -20,7 +34,7 @@ func Sum(a, b uint64) uint64 {
 
 // Add returns the component-wise saturating sum.
 func (c Counts) Add(d Counts) Counts {
-	return Counts{Sum(c.In, d.In), Sum(c.Out, d.Out), Sum(c.Events, d.Events)}
+	return Counts{SaturatingAdd(c.In, d.In), SaturatingAdd(c.Out, d.Out), SaturatingAdd(c.Events, d.Events)}
 }
 
 // High returns the component-wise maximum.

@@ -6,36 +6,47 @@ import "errors"
 // write transaction. TakeDay reads and deletes that exact per-source row,
 // returning false if absent. Roll back the transaction on any error.
 type ArchiveTx[K comparable] interface {
-	SealedThrough() (int64, error)
-	TakeDay(key K, source uint64, start int64) (Bucket[K], bool, error)
+	SealedThrough() (Unix, error)
+	TakeDay(key K, source uint64, start Unix) (Bucket[K], bool, error)
 	AddBucket(b Bucket[K]) error
 }
 
-// ErrOpen indicates that a daily row is still open to late reports.
-var ErrOpen = errors.New("daily bucket has not been sealed")
+// ErrUnsealed indicates that a daily row is still open to late reports.
+var ErrUnsealed = errors.New("counterledger: daily bucket has not been sealed")
 
-// ArchiveDay moves one sealed daily row into [monthStart, monthEnd).
-// The caller supplies the frozen month boundaries and commits or rolls back
-// the supplied transaction. Retrying after commit finds the day absent.
-func (Ledger[K]) ArchiveDay(tx ArchiveTx[K], key K, source uint64, dayStart, monthStart, monthEnd int64) (bool, error) {
-	if monthStart < 0 || dayStart < monthStart || dayStart >= monthEnd {
+// ArchiveRequest names one per-source daily row and its frozen civil month.
+type ArchiveRequest[K comparable] struct {
+	Key    K
+	Source uint64
+	// DayStart is the start of the daily bucket to move.
+	DayStart Unix
+	// MonthStart and MonthEnd bound the month [MonthStart, MonthEnd) as it
+	// was defined when the day was recorded.
+	MonthStart, MonthEnd Unix
+}
+
+// ArchiveDay moves one sealed daily row into its month. The caller commits
+// or rolls back the supplied transaction. Retrying after commit finds the
+// day absent and returns false.
+func (Ledger[K]) ArchiveDay(tx ArchiveTx[K], req ArchiveRequest[K]) (bool, error) {
+	if req.MonthStart < 0 || req.DayStart < req.MonthStart || req.DayStart >= req.MonthEnd {
 		return false, ErrWindow
 	}
 	sealed, err := tx.SealedThrough()
 	if err != nil {
 		return false, err
 	}
-	b, found, err := tx.TakeDay(key, source, dayStart)
+	b, found, err := tx.TakeDay(req.Key, req.Source, req.DayStart)
 	if err != nil || !found {
 		return false, err
 	}
-	if b.End <= dayStart || b.End > monthEnd {
+	if b.End <= req.DayStart || b.End > req.MonthEnd {
 		return false, ErrWindow
 	}
 	if b.End > sealed {
-		return false, ErrOpen
+		return false, ErrUnsealed
 	}
-	b.Start, b.End, b.Grain, b.Source = monthStart, monthEnd, Month, 0
+	b.Start, b.End, b.Grain, b.Source = req.MonthStart, req.MonthEnd, Month, 0
 	if err = tx.AddBucket(b); err != nil {
 		return false, err
 	}
