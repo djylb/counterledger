@@ -455,7 +455,7 @@ type archiveFailure struct {
 	ArchiveTx[string]
 }
 
-func (archiveFailure) AddBucket(Bucket[string]) error { return errInjected }
+func (archiveFailure) AddBucket(_ Bucket[string]) error { return errInjected }
 
 func TestFailedArchivePreservesDay(t *testing.T) {
 	r := observation()
