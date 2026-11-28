@@ -43,6 +43,27 @@ func buckets(t *testing.T, m *Memory[string], grain Grain, from, to Unix) []Buck
 	return got
 }
 
+// wantArchived requires that the first bucket of grain holds exactly counts
+// and that the other grain is empty.
+func wantArchived(t *testing.T, m *Memory[string], full, empty Grain, counts Counts) {
+	t.Helper()
+	if b := buckets(t, m, full, 0, 1); len(b) != 1 || b[0].Counts != counts {
+		t.Fatal(b)
+	}
+	if b := buckets(t, m, empty, 0, 1); len(b) != 0 {
+		t.Fatal(b)
+	}
+}
+
+// wantRejected requires that Coalesce reports a conflict and leaves r unchanged.
+func wantRejected(t *testing.T, r *Record[string], other Record[string]) {
+	t.Helper()
+	before := *r
+	if r.Coalesce(other) || *r != before {
+		t.Fatal(*r)
+	}
+}
+
 func TestReplayAcrossProducersAndGenerations(t *testing.T) {
 	var m Memory[string]
 	r := observation()
@@ -164,16 +185,11 @@ func TestCoalesce(t *testing.T) {
 	if !b.Coalesce(a) || b.Counts != (Counts{10, 12, 3}) || b.Sequence != 2 {
 		t.Fatal(b)
 	}
-	old := b
 	a.Calendar = "changed"
-	if b.Coalesce(a) || b != old {
-		t.Fatal(b)
-	}
+	wantRejected(t, &b, a)
 	a = b
 	a.Source++
-	if b.Coalesce(a) || b != old {
-		t.Fatal(b)
-	}
+	wantRejected(t, &b, a)
 }
 
 func TestConcurrentSamplingAndCommits(t *testing.T) {
@@ -429,12 +445,7 @@ func TestArchiveDay(t *testing.T) {
 	if moved, err := archive(31 * r.DayEnd); moved || err != nil {
 		t.Fatal(moved, err)
 	}
-	if b := buckets(t, &m, Month, 0, 1); len(b) != 1 || b[0].Counts != r.Counts {
-		t.Fatal(b)
-	}
-	if b := buckets(t, &m, Day, 0, 1); len(b) != 0 {
-		t.Fatal(b)
-	}
+	wantArchived(t, &m, Month, Day, r.Counts)
 	if got := commit(t, &m, l, r); got.Late != 1 {
 		t.Fatal(got)
 	}
@@ -465,12 +476,7 @@ func TestFailedArchivePreservesDay(t *testing.T) {
 	if !errors.Is(err, errInjected) {
 		t.Fatal(err)
 	}
-	if b := buckets(t, &m, Day, 0, 1); len(b) != 1 || b[0].Counts != r.Counts {
-		t.Fatal(b)
-	}
-	if b := buckets(t, &m, Month, 0, 1); len(b) != 0 {
-		t.Fatal(b)
-	}
+	wantArchived(t, &m, Day, Month, r.Counts)
 }
 
 func TestRepeatedLocalHour(t *testing.T) {
