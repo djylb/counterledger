@@ -530,3 +530,102 @@ func TestFlushKeepsDirtySurvivors(t *testing.T) {
 		t.Fatal(rs)
 	}
 }
+
+func TestViewAllowsUpdateWhileKeepingSnapshot(t *testing.T) {
+	var m Memory[string]
+	l := Ledger[string]{}
+	r := observation()
+	commit(t, &m, l, r)
+	err := m.View(func(reader Reader[string]) error {
+		if !m.mu.TryLock() {
+			t.Fatal("View callback prevents committing an independent write")
+		}
+		m.mu.Unlock()
+		later := r
+		later.In++
+		commit(t, &m, l, later)
+		rows, err := l.Range(reader, r.Key, Day, 0, 1)
+		if err != nil {
+			return err
+		}
+		if len(rows) != 1 || rows[0].Counts != r.Counts {
+			t.Fatal(rows)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rows := buckets(t, &m, Day, 0, 1); len(rows) != 1 || rows[0].In != r.In+1 {
+		t.Fatal(rows)
+	}
+}
+
+func TestArchiveWaitsForAllProjectedDayBounds(t *testing.T) {
+	var m Memory[string]
+	l := Ledger[string]{}
+	first := observation()
+	later := first
+	later.Segment++
+	later.Calendar = "offset change"
+	later.DayEnd += Hour.seconds()
+	later.Start, later.End = first.DayEnd, first.DayEnd+Minute.seconds()
+	commit(t, &m, l, first, later)
+	if rows := buckets(t, &m, Day, 0, 1); len(rows) != 1 || rows[0].End != later.DayEnd || rows[0].Calendar != "" {
+		t.Fatal(rows)
+	}
+
+	archive := func(seal Unix) (bool, error) {
+		t.Helper()
+		if err := m.Update(func(tx Tx[string]) error { _, err := l.Seal(tx, seal); return err }); err != nil {
+			t.Fatal(err)
+		}
+		var moved bool
+		err := m.Update(func(tx Tx[string]) error {
+			var err error
+			moved, err = l.ArchiveDay(tx, ArchiveRequest[string]{Key: first.Key, Source: first.Source, DayStart: first.DayStart, MonthEnd: later.DayEnd})
+			return err
+		})
+		return moved, err
+	}
+	if moved, err := archive(first.DayEnd); moved || !errors.Is(err, ErrUnsealed) {
+		t.Fatalf("archive at first end: %v, %v", moved, err)
+	}
+	if moved, err := archive(later.DayEnd); !moved || err != nil {
+		t.Fatalf("archive at latest end: %v, %v", moved, err)
+	}
+	wantArchived(t, &m, Month, Day, first.Add(later.Counts))
+}
+
+func FuzzCumulativeReplay(f *testing.F) {
+	f.Add([]byte{10, 0, 2, 3, 8, 0, 10, 0, 2})
+	f.Add([]byte{})
+	f.Fuzz(func(t *testing.T, values []byte) {
+		const fields = 3
+		const maxReports = 32
+		if len(values) > fields*maxReports {
+			t.Skip()
+		}
+		var m Memory[string]
+		l := Ledger[string]{}
+		r := observation()
+		var want Counts
+		records := make([]Record[string], 0, len(values)/fields)
+		for i := 0; i+fields <= len(values); i += fields {
+			r.Counts = Counts{In: uint64(values[i]), Out: uint64(values[i+1]), Events: uint64(values[i+2])}
+			want = want.High(r.Counts)
+			records = append(records, r)
+		}
+		commit(t, &m, l, records...)
+		slices.Reverse(records)
+		commit(t, &m, l, records...)
+		rows := buckets(t, &m, Minute, r.Start, r.End)
+		if len(records) == 0 {
+			if len(rows) != 0 {
+				t.Fatal(rows)
+			}
+		} else if len(rows) != 1 || rows[0].Counts != want {
+			t.Fatalf("got %+v, want %+v", rows, want)
+		}
+	})
+}

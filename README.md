@@ -51,11 +51,11 @@ func main() {
 
 ## Projections and retention
 
-A nonzero increment updates the daily bucket for its series and source. Hour samples also open an hour bucket. Minute samples open both an hour and a minute. A zero fine observation creates a measured zero in those bins. `Ledger.Range` selects bucket **starts** in `[from, to)`, returns ordered totals across sources, and omits missing bins. When civil days share a start, the result uses the latest end and clears the calendar name if the sources disagree.
+A nonzero increment updates the daily bucket for its series and source. Hour samples also open an hour bucket. Minute samples open both an hour and a minute. A zero fine observation creates a measured zero in those bins. `Ledger.Range` selects bucket **starts** in `[from, to)`, returns ordered totals across sources, and omits missing bins. When civil days share a start, the total uses the latest end and clears the calendar name if their ruleset names disagree.
 
 `Ledger.Seal(tx, cutoff)` stores a monotone fence, then deletes expired watermarks. `Ledger.Chunk` bounds deletions per transaction (default 512). Repeat while a full chunk is removed. `Ledger.Expire` optionally supplies per-grain end cutoffs, clamped to the fence. The default retains projections. `AcceptAfter` may narrow the acceptance window between maintenance runs. Applying with an earlier temporary cutoff never overrides a durable seal.
 
-`Ledger.ArchiveDay(tx, ArchiveRequest{...})` moves one sealed daily bucket, named by key, source and `DayStart`, into the civil month `[MonthStart, MonthEnd)`. A day still open to late reports returns `ErrUnsealed`. Supply its original month boundaries, including when the calendar has since changed. The debit and credit share a transaction, so retrying after commit finds the day absent. Archive days before enabling their deletion policy.
+`Ledger.ArchiveDay(tx, ArchiveRequest{...})` moves one sealed daily bucket, named by key, source and `DayStart`, into the civil month `[MonthStart, MonthEnd)`. A day still open to late reports returns `ErrUnsealed`. Supply its original month boundaries, including when the calendar has since changed. The debit and credit share a transaction, so retrying after commit finds the day absent. When producers can report different end times for the same daily row, seal through the latest admissible end before archiving. Archive days before enabling their deletion policy.
 
 ## Storage and concurrency
 

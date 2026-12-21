@@ -45,18 +45,23 @@ func (m *Memory[K]) Update(fn func(Tx[K]) error) error {
 	return nil
 }
 
-// View runs fn against a consistent snapshot. The reader is scoped to fn.
+// View runs fn against a consistent snapshot without holding the store lock.
+// The reader is scoped to fn.
 func (m *Memory[K]) View(fn func(Reader[K]) error) error {
 	m.mu.RLock()
-	defer m.mu.RUnlock()
-	return fn(memoryReader[K]{&m.state})
+	snapshot := m.state.buckets
+	m.mu.RUnlock()
+	// Update clones the maps before writing, so this map remains immutable.
+	return fn(memoryReader[K]{snapshot})
 }
 
-type memoryReader[K comparable] struct{ s *state[K] }
+type memoryReader[K comparable] struct {
+	buckets map[bucketKey[K]]Bucket[K]
+}
 
 func (r memoryReader[K]) Visit(key K, grain Grain, from, to Unix, yield func(Bucket[K])) error {
 	var rows []Bucket[K]
-	for _, b := range r.s.buckets {
+	for _, b := range r.buckets {
 		if b.Key == key && b.Grain == grain && b.Start >= from && b.Start < to {
 			rows = append(rows, b)
 		}
@@ -79,6 +84,10 @@ func (s *state[K]) AddBucket(b Bucket[K]) error {
 	k := bucketKey[K]{b.Key, b.Start, b.Source, b.Grain}
 	if old, ok := s.buckets[k]; ok {
 		old.Counts = old.Add(b.Counts)
+		old.End = max(old.End, b.End)
+		if old.Calendar != b.Calendar {
+			old.Calendar = ""
+		}
 		b = old
 	}
 	s.buckets[k] = b

@@ -13,8 +13,9 @@ type Bucket[K comparable] struct {
 
 // ApplyTx supplies primitives within ONE serializable write transaction.
 // Mark returns false for an absent identity. AddBucket adds with Counts.Add,
-// keyed by (Key, Grain, Start, Source), preserving the first bounds and
-// calendar. All calls must see earlier writes. Roll back on any error.
+// keyed by (Key, Grain, Start, Source), keeping the latest End and clearing
+// Calendar when its values differ. All calls must see earlier writes.
+// Roll back on any error.
 type ApplyTx[K comparable] interface {
 	SealedThrough() (Unix, error)
 	Mark(id ID[K]) (Window, Counts, bool, error)
