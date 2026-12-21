@@ -51,7 +51,7 @@ func main() {
 
 ## Projections and retention
 
-A nonzero increment updates the daily bucket for its series and source. Hour samples also open an hour bucket. Minute samples open both an hour and a minute. A zero fine observation creates a measured zero in those bins. `Ledger.Range` selects bucket **starts** in `[from, to)`, returns ordered totals across sources, and omits missing bins. When civil days share a start, the total uses the latest end and clears the calendar name if their ruleset names disagree.
+A nonzero increment updates the daily bucket for its series and source. Hour samples also open an hour bucket. Minute samples open both an hour and a minute. A zero fine observation creates a measured zero in those bins. `Ledger.Range` selects bucket **starts** in `[from, to)`, returns ordered totals across sources, and omits missing bins. Contributions with the same daily start merge first within each source. The bucket keeps the latest end and clears the calendar name if the ruleset names disagree. `Range` applies the same rules across sources.
 
 `Ledger.Seal(tx, cutoff)` stores a monotone fence, then deletes expired watermarks. `Ledger.Chunk` bounds deletions per transaction (default 512). Repeat while a full chunk is removed. `Ledger.Expire` optionally supplies per-grain end cutoffs, clamped to the fence. The default retains projections. `AcceptAfter` may narrow the acceptance window between maintenance runs. Applying with an earlier temporary cutoff never overrides a durable seal.
 
@@ -61,4 +61,6 @@ A nonzero increment updates the daily bucket for its series and source. Hour sam
 
 `Memory[K]` provides a zero-value, concurrent reference store for small datasets. Updates clone its maps for rollback. Persistent or large stores implement `ApplyTx[K]`, `SealTx`, `ArchiveTx[K]` and `Reader[K]` over their own transactional backend. A writer must see its earlier writes, serialize against competing writers, and roll back **all** writes when the callback returns an error. Persist and restore the fence, marks and buckets together. Only use transaction handles inside their callbacks.
 
-Index marks by `(key, source, generation, segment)` and by interval end. Index buckets by `(key, grain, start, source)` and by `(grain, end)`. The first insertion fixes the bucket bounds. Atomic increments can use `Counts.Add` or `SaturatingAdd`. Read range results from one consistent snapshot. Commit before acknowledging or publishing the result of any mutation. The package uses the standard library and takes all times from the caller.
+Index marks by `(key, source, generation, segment)` and by interval end. Index buckets by `(key, grain, start, source)` and by `(grain, end)`. Both `ApplyTx.AddBucket` and `ArchiveTx.AddBucket` must insert missing rows and atomically merge existing rows. Add each counter with saturation using `Counts.Add` or `SaturatingAdd`, keep `max(existing.End, incoming.End)`, and keep `Calendar` only if both values agree. Once cleared, the name stays empty. Update the end index in the same transaction so a bucket cannot expire or be archived while a contribution is still unsealed.
+
+Read range results from one consistent snapshot. Commit before acknowledging or publishing the result of any mutation. The package uses the standard library and takes all times from the caller.

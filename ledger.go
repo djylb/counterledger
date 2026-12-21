@@ -11,11 +11,22 @@ type Bucket[K comparable] struct {
 	Grain Grain
 }
 
+// merge combines contributions to the same bucket, including when Range
+// folds several sources into one total.
+func (b *Bucket[K]) merge(other Bucket[K]) {
+	b.Counts = b.Add(other.Counts)
+	b.End = max(b.End, other.End)
+	if b.Calendar != other.Calendar {
+		b.Calendar = ""
+	}
+}
+
 // ApplyTx supplies primitives within ONE serializable write transaction.
-// Mark returns false for an absent identity. AddBucket adds with Counts.Add,
-// keyed by (Key, Grain, Start, Source), keeping the latest End and clearing
-// Calendar when its values differ. All calls must see earlier writes.
-// Roll back on any error.
+// Mark returns false for an absent identity. AddBucket inserts a new row
+// keyed by (Key, Grain, Start, Source). For an existing row it adds each
+// counter with saturation (Counts.Add), keeps the greatest End and clears
+// Calendar on disagreement. A cleared Calendar stays empty. All calls must
+// see earlier writes. Roll back on any error.
 type ApplyTx[K comparable] interface {
 	SealedThrough() (Unix, error)
 	Mark(id ID[K]) (Window, Counts, bool, error)
@@ -181,12 +192,7 @@ func (Ledger[K]) Range(r Reader[K], key K, grain Grain, from, to Unix) ([]Bucket
 	err := r.Visit(key, grain, from, to, func(b Bucket[K]) {
 		b.Source = 0
 		if n := len(out); n > 0 && out[n-1].Start == b.Start {
-			p := &out[n-1]
-			p.Counts = p.Add(b.Counts)
-			p.End = max(p.End, b.End)
-			if p.Calendar != b.Calendar {
-				p.Calendar = ""
-			}
+			out[n-1].merge(b)
 		} else {
 			out = append(out, b)
 		}

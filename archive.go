@@ -4,7 +4,8 @@ import "errors"
 
 // ArchiveTx moves one daily projection into its monthly archive within a
 // write transaction. TakeDay reads and deletes that exact per-source row,
-// returning false if absent. Roll back the transaction on any error.
+// returning false if absent. AddBucket follows the same count, End and
+// Calendar rules as ApplyTx.AddBucket. Roll back on any error.
 type ArchiveTx[K comparable] interface {
 	SealedThrough() (Unix, error)
 	TakeDay(key K, source uint64, start Unix) (Bucket[K], bool, error)

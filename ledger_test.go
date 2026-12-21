@@ -9,8 +9,10 @@ import (
 	"time"
 )
 
+const testKey = "one"
+
 func observation() Record[string] {
-	return Record[string]{Key: "one", Source: 3, Generation: 7, Segment: 1,
+	return Record[string]{Key: testKey, Source: 3, Generation: 7, Segment: 1,
 		Calendar: "UTC", DayStart: 0, DayEnd: 86400, Start: 120, End: 180, Grain: Minute,
 		In: 10, Out: 6, Events: 3}
 }
@@ -34,7 +36,7 @@ func buckets(t *testing.T, m *Memory[string], grain Grain, from, to Unix) []Buck
 	var got []Bucket[string]
 	err := m.View(func(r Reader[string]) error {
 		var err error
-		got, err = (Ledger[string]{}).Range(r, "one", grain, from, to)
+		got, err = (Ledger[string]{}).Range(r, testKey, grain, from, to)
 		return err
 	})
 	if err != nil {
@@ -198,7 +200,7 @@ func TestConcurrentSamplingAndCommits(t *testing.T) {
 	var wg sync.WaitGroup
 	for range 8 {
 		wg.Go(func() {
-			if err := s.Add("one", Counts{In: 1}, time.Unix(50, 0)); err != nil {
+			if err := s.Add(testKey, Counts{In: 1}, time.Unix(50, 0)); err != nil {
 				t.Error(err)
 			}
 			batch := s.Flush(0)
@@ -221,7 +223,7 @@ func TestSamplerPolicyAndRetention(t *testing.T) {
 	w := Window{Calendar: "offset A", DayStart: 12, DayEnd: 90012, Start: 123, End: 250, Grain: Minute}
 	add := func(w Window) {
 		t.Helper()
-		if err := s.AddWithin("one", Counts{In: 2}, at, w); err != nil {
+		if err := s.AddWithin(testKey, Counts{In: 2}, at, w); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -245,7 +247,7 @@ func TestSamplerPolicyAndRetention(t *testing.T) {
 	if got := s.Snapshot(180); len(got) != 0 || s.dirty != nil || s.expiry != nil || s.rows != nil {
 		t.Fatal(got)
 	}
-	if err := s.AddWithin("one", Counts{}, at, w); !errors.Is(err, ErrSealed) {
+	if err := s.AddWithin(testKey, Counts{}, at, w); !errors.Is(err, ErrSealed) {
 		t.Fatal(err)
 	}
 	if got := s.Flush(100); len(got) != 0 {
@@ -410,7 +412,7 @@ func TestDaysWithDifferentCalendarBounds(t *testing.T) {
 	b.DayEnd -= 3600
 	commit(t, &m, Ledger[string]{}, r, b)
 	rows := buckets(t, &m, Day, 0, 1)
-	want := []Bucket[string]{{Key: "one", Start: 0, End: r.DayEnd, Grain: Day, Counts: r.Add(b.Counts)}}
+	want := []Bucket[string]{{Key: testKey, Start: 0, End: r.DayEnd, Grain: Day, Counts: r.Add(b.Counts)}}
 	if !slices.Equal(rows, want) {
 		t.Fatal(rows)
 	}
@@ -489,7 +491,7 @@ func TestRepeatedLocalHour(t *testing.T) {
 	w := Window{DayStart: start, Start: start, DayEnd: end, End: end, Calendar: "fall", Grain: Hour}
 	var s Sampler[string]
 	for _, at := range []time.Time{second, first} {
-		if err := s.AddWithin("one", Counts{Events: 1}, at, w); err != nil {
+		if err := s.AddWithin(testKey, Counts{Events: 1}, at, w); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -514,7 +516,7 @@ func TestFlushKeepsDirtySurvivors(t *testing.T) {
 	var s Sampler[string]
 	w := Window{DayEnd: 86400, End: 86400, Grain: Minute}
 	for _, ts := range []Unix{65, 125, 185} {
-		if err := s.AddWithin("one", Counts{In: 1}, ts.Time(), w); err != nil {
+		if err := s.AddWithin(testKey, Counts{In: 1}, ts.Time(), w); err != nil {
 			t.Fatal(err)
 		}
 	}

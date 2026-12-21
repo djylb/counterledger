@@ -83,11 +83,7 @@ func (s *state[K]) PutMark(r Record[K]) error { s.marks[r.ID] = r; return nil }
 func (s *state[K]) AddBucket(b Bucket[K]) error {
 	k := bucketKey[K]{b.Key, b.Start, b.Source, b.Grain}
 	if old, ok := s.buckets[k]; ok {
-		old.Counts = old.Add(b.Counts)
-		old.End = max(old.End, b.End)
-		if old.Calendar != b.Calendar {
-			old.Calendar = ""
-		}
+		old.merge(b)
 		b = old
 	}
 	s.buckets[k] = b
